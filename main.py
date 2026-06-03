@@ -332,17 +332,32 @@ def resolver_questoes(driver):
             print(f"    [WARN] Erro ao clicar alternativa: {e}")
             continue
 
-        time.sleep(1)
+        time.sleep(2)
 
-        # Clicar no botão de confirmar (btn-primary btn-wide)
-        driver.execute_script("""
-            var btn = document.querySelector('button.btn-primary.btn-wide');
+        # Clicar no botão "Confirmar resposta" (aparece habilitado após selecionar)
+        confirmou = driver.execute_script("""
+            var btn = document.querySelector('button.btn-primary.btn-wide.button--wide--enabled');
             if (btn && btn.offsetParent !== null) {
                 btn.click();
+                return true;
             }
+            // Fallback: qualquer botão com texto "Confirmar"
+            var buttons = document.querySelectorAll('button.btn-primary');
+            for (var i = 0; i < buttons.length; i++) {
+                if (buttons[i].textContent.trim().toLowerCase().includes('confirmar')) {
+                    buttons[i].click();
+                    return true;
+                }
+            }
+            return false;
         """)
 
-        time.sleep(2)
+        if confirmou:
+            print(f"      -> Confirmado ✓")
+        else:
+            print(f"      -> [WARN] Botão confirmar não encontrado")
+
+        time.sleep(3)
         respondidas += 1
 
     return respondidas
@@ -371,6 +386,14 @@ def processar_aula(driver, aula_url):
     questoes_respondidas = 0
 
     for item in itens:
+        # Verificar se o item já foi concluído (classes done/completed/checked)
+        classes_lower = item["classes"].lower()
+        ja_feito = any(x in classes_lower for x in ["done", "completed", "checked", "finished"])
+
+        if ja_feito and item["tipo"] == "exercicio":
+            print(f"    [EXERCICIO] {item['title'][:50]} - já respondido, pulando ✓")
+            continue
+
         # Clicar no item do menu
         clicar_item_menu(driver, item["index"])
 
