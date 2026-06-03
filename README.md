@@ -1,50 +1,47 @@
 # Automatizador de Exercícios - Descomplica
 
-Script em Python + Selenium que automatiza a resolução de exercícios pendentes no portal Descomplica (Análise e Desenvolvimento de Sistemas).
+Automação para passar por todas as aulas (vídeos e textos) e responder os exercícios do portal Descomplica, selecionando a alternativa com o maior texto.
 
-## Estratégia
+## Como usar
 
-1. Faz login no portal com credenciais do `.env`
-2. Navega até a página de disciplinas do módulo
-3. Identifica exercícios que ainda não foram realizados
-4. Para cada exercício, entra em cada aula
-5. Na parte de exercícios, **seleciona sempre a alternativa com o maior texto**
+### 1. Configurar credenciais
 
-## Pré-requisitos
+Crie um arquivo `.env` na pasta do projeto (ou copie o `.env.example` e renomeie):
 
-- Python 3.10+
+```
+EMAIL=seu_email@descomplica.com
+SENHA=sua_senha_aqui
+```
+
+### 2. Executar
+
+Dê dois cliques no arquivo **`iniciar.bat`**.
+
+O script vai:
+- Instalar Python automaticamente (se não tiver)
+- Instalar as dependências necessárias
+- Abrir o Chrome e fazer login no portal
+- Passar por todas as aulas de todas as turmas
+- Clicar em cada vídeo-aula (registra visualização)
+- Clicar em textos/leituras (marca como lido)
+- Responder os exercícios escolhendo a alternativa mais longa
+
+### Requisitos
+
+- Windows 10/11
 - Google Chrome instalado
+- Conexão com a internet
 
-## Instalação
-
-```bash
-pip install -r requirements.txt
-```
-
-## Configuração
-
-Crie um arquivo `.env` na raiz do projeto:
-
-```env
-EMAIL=seu_email@exemplo.com
-SENHA=sua_senha
-```
-
-## Execução
-
-```bash
-python main.py
-```
-
-O navegador abrirá visualmente (headless desabilitado) para que você possa acompanhar o que está sendo feito.
+Tudo mais é instalado automaticamente pelo `iniciar.bat`.
 
 ## Estrutura
 
 ```
-├── .env              # Credenciais (NÃO commitado)
-├── .gitignore        # Ignora .env e arquivos desnecessários
-├── main.py           # Script principal
+├── iniciar.bat       # Arquivo para executar (duplo clique)
+├── main.py           # Script principal de automação
 ├── requirements.txt  # Dependências Python
+├── .env.example      # Modelo de credenciais
+├── .env              # Suas credenciais (criar manualmente)
 └── README.md         # Este arquivo
 ```
 

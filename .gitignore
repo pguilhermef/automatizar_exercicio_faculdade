@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 venv/
 .venv/
+debug_*.html
+debug_*.txt
+debug_page.py
+python_installer.exe

@@ -18,6 +18,26 @@ load_dotenv()
 EMAIL = os.getenv("EMAIL")
 SENHA = os.getenv("SENHA")
 
+if not os.path.exists(".env"):
+    print("[ERRO] Arquivo .env não encontrado!")
+    print()
+    print("Para usar este script, crie um arquivo .env na mesma pasta com:")
+    print("  EMAIL=seu_email@descomplica.com")
+    print("  SENHA=sua_senha")
+    print()
+    print("Ou copie o .env.example e renomeie para .env")
+    input("\nPressione ENTER para sair...")
+    exit(1)
+
+if not EMAIL or not SENHA:
+    print("[ERRO] EMAIL ou SENHA não configurados no .env!")
+    print()
+    print("Abra o arquivo .env e preencha:")
+    print("  EMAIL=seu_email@descomplica.com")
+    print("  SENHA=sua_senha")
+    input("\nPressione ENTER para sair...")
+    exit(1)
+
 BASE_URL = "https://aulas.descomplica.com.br"
 CURSO_PATH = "/graduacao/analise-e-desenvolvimento-de-sistemas"
 DISCIPLINAS_URL = f"{BASE_URL}{CURSO_PATH}/disciplinas"
@@ -42,6 +62,17 @@ def fechar_banner_cookies(driver):
         driver.execute_script(
             "var el = document.getElementById('privacytools-banner-consent'); if(el) el.remove();"
         )
+    except Exception:
+        pass
+
+
+def fechar_popup_avaliacao(driver):
+    """Fecha o popup de avaliação que aparece no início de cada iteração."""
+    try:
+        driver.execute_script("""
+            var btn = document.getElementById('interactive-close-button');
+            if (btn) btn.click();
+        """)
     except Exception:
         pass
 
@@ -139,10 +170,10 @@ def obter_aulas_da_turma(driver, turma_url):
     return aulas
 
 
-def aula_tem_exercicio_pendente(driver):
+def obter_itens_menu(driver):
     """
-    Verifica se a aula atual tem um item 'Exercício' no menu.
-    Retorna (tem_exercicio, indice_do_item).
+    Obtém todos os itens do menu lateral da aula.
+    Retorna lista de dicts com tipo (video/texto/exercicio), título e índice.
     """
     menu_info = driver.execute_script("""
         var items = document.querySelectorAll('.video-menu__item');
@@ -161,22 +192,79 @@ def aula_tem_exercicio_pendente(driver):
         return result;
     """)
 
+    itens = []
     for item in menu_info:
-        if "exerc" in item["title"].lower():
-            if "done" in item["classes"] or "completed" in item["classes"]:
-                return False, -1
-            return True, item["index"]
+        titulo_lower = item["title"].lower()
+        if "exerc" in titulo_lower:
+            tipo = "exercicio"
+        elif "leitura" in titulo_lower or "texto" in titulo_lower or "ebook" in titulo_lower:
+            tipo = "texto"
+        else:
+            tipo = "video"
+        itens.append({
+            "tipo": tipo,
+            "title": item["title"],
+            "desc": item["desc"],
+            "classes": item["classes"],
+            "index": item["index"]
+        })
 
-    return False, -1
+    return itens
 
 
-def clicar_exercicio(driver, index):
-    """Clica no item de exercício pelo índice no menu."""
+def clicar_item_menu(driver, index):
+    """Clica em um item do menu pelo índice."""
+    fechar_popup_avaliacao(driver)
     driver.execute_script(f"""
         var items = document.querySelectorAll('.video-menu__item');
         if (items[{index}]) items[{index}].click();
     """)
     time.sleep(5)
+    fechar_popup_avaliacao(driver)
+
+
+def processar_video(driver, item):
+    """Processa item de vídeo - basta clicar nele (já feito antes de chamar)."""
+    print(f"    [VIDEO] {item['title'][:60]} - clicado ✓")
+    # Não precisa assistir, só registrar a visualização
+    time.sleep(2)
+
+
+def processar_texto(driver, item):
+    """Processa item de texto/leitura - clicar no botão de concluir no final."""
+    print(f"    [TEXTO] {item['title'][:60]}")
+    time.sleep(3)
+
+    # Tentar clicar no botão de marcar como lido (variações comuns)
+    clicou = driver.execute_script("""
+        // Procurar botão de conclusão no final da página
+        var buttons = document.querySelectorAll('button, a.btn, a.button');
+        for (var i = 0; i < buttons.length; i++) {
+            var text = buttons[i].textContent.trim().toLowerCase();
+            if (text.includes('conclu') || text.includes('li e entendi') || 
+                text.includes('lido') || text.includes('finalizar') ||
+                text.includes('próxim') || text.includes('proxim') ||
+                text.includes('continuar') || text.includes('marcar')) {
+                if (buttons[i].offsetParent !== null) {
+                    buttons[i].click();
+                    return text;
+                }
+            }
+        }
+        // Tentar btn-primary genérico no final
+        var primary = document.querySelector('.btn-primary, .button--primary');
+        if (primary && primary.offsetParent !== null) {
+            primary.click();
+            return 'btn-primary';
+        }
+        return '';
+    """)
+
+    if clicou:
+        print(f"      -> Botão clicado: '{clicou}' ✓")
+    else:
+        print(f"      -> Nenhum botão de conclusão encontrado")
+    time.sleep(2)
 
 
 def resolver_questoes(driver):
@@ -185,17 +273,34 @@ def resolver_questoes(driver):
     Retorna o número de questões respondidas.
     """
     respondidas = 0
-    max_questoes = 15  # Limite de segurança
 
-    while respondidas < max_questoes:
+    # Descobrir total de questões pela paginação
+    total_questoes = driver.execute_script("""
+        var items = document.querySelectorAll('.pagination__item');
+        return items.length;
+    """)
+    if total_questoes == 0:
+        total_questoes = 6  # fallback
+
+    print(f"    [INFO] Total de questões detectadas: {total_questoes}")
+
+    for q_idx in range(total_questoes):
         time.sleep(2)
+
+        # Navegar para a questão via paginação (clicar no item correspondente)
+        if q_idx > 0:
+            driver.execute_script(f"""
+                var items = document.querySelectorAll('.pagination__item');
+                if (items[{q_idx}]) items[{q_idx}].click();
+            """)
+            time.sleep(3)
 
         # Buscar alternativas da questão atual
         alternativas = driver.find_elements(By.CSS_SELECTOR, "li.question__alternative")
 
         if not alternativas:
-            print("    [INFO] Nenhuma alternativa encontrada. Exercício finalizado.")
-            break
+            print(f"    [INFO] Questão {q_idx + 1}: sem alternativas. Pode já estar respondida.")
+            continue
 
         # Pegar o texto da pergunta
         pergunta = driver.execute_script("""
@@ -217,7 +322,7 @@ def resolver_questoes(driver):
                 maior_len = len(texto)
                 melhor_idx = i
 
-        print(f"    Q{respondidas + 1}: {pergunta[:80]}")
+        print(f"    Q{q_idx + 1}: {pergunta[:80]}")
         print(f"    -> Opção {melhor_idx + 1}/{len(alternativas)}: '{textos[melhor_idx][:60]}...' ({maior_len} chars)")
 
         # Clicar na alternativa
@@ -225,86 +330,77 @@ def resolver_questoes(driver):
             driver.execute_script("arguments[0].click();", alternativas[melhor_idx])
         except Exception as e:
             print(f"    [WARN] Erro ao clicar alternativa: {e}")
-            break
+            continue
+
+        time.sleep(1)
+
+        # Clicar no botão de confirmar (btn-primary btn-wide)
+        driver.execute_script("""
+            var btn = document.querySelector('button.btn-primary.btn-wide');
+            if (btn && btn.offsetParent !== null) {
+                btn.click();
+            }
+        """)
 
         time.sleep(2)
-
-        # Procurar botão de confirmar/enviar
-        driver.execute_script("""
-            var buttons = document.querySelectorAll('button');
-            for (var i = 0; i < buttons.length; i++) {
-                var text = buttons[i].textContent.trim().toLowerCase();
-                if (text.includes('confirm') || text.includes('enviar') || 
-                    text.includes('responder') || text.includes('próxim') ||
-                    text.includes('proxim')) {
-                    if (buttons[i].offsetParent !== null) {
-                        buttons[i].click();
-                        return true;
-                    }
-                }
-            }
-            return false;
-        """)
-
         respondidas += 1
-        time.sleep(3)
-
-        # Tentar avançar para a próxima questão clicando no número da navegação
-        proxima_clicada = driver.execute_script(f"""
-            // Tentar clicar no próximo número na barra de navegação de questões
-            var container = document.querySelector('.questions_hr, .questions__nav');
-            if (!container) return false;
-            var spans = container.querySelectorAll('span');
-            // O próximo é o índice 'respondidas' (0-based)
-            if (spans.length > {respondidas}) {{
-                spans[{respondidas}].click();
-                return true;
-            }}
-            return false;
-        """)
-
-        if not proxima_clicada:
-            # Verificar se avançou automaticamente
-            time.sleep(2)
-            novas_alt = driver.find_elements(By.CSS_SELECTOR, "li.question__alternative")
-            if not novas_alt:
-                break
 
     return respondidas
 
 
 def processar_aula(driver, aula_url):
     """
-    Entra na aula, verifica se tem exercício pendente e resolve.
+    Entra na aula e processa TODOS os itens do menu:
+    - Vídeo: clica para registrar visualização
+    - Texto: clica no botão de concluir
+    - Exercício: responde as questões
     """
     driver.get(aula_url)
     time.sleep(15)  # SPA da aula demora para carregar
 
-    tem_exercicio, idx_exercicio = aula_tem_exercicio_pendente(driver)
-
-    if not tem_exercicio:
-        return 0
-
     aula_nome = aula_url.split("/aula/")[1] if "/aula/" in aula_url else aula_url
-    print(f"\n  [EXERCICIO] Aula: {aula_nome}")
+    print(f"\n  [AULA] {aula_nome}")
 
-    clicar_exercicio(driver, idx_exercicio)
+    itens = obter_itens_menu(driver)
 
-    # Verificar se as questões carregaram
-    time.sleep(3)
-    alternativas = driver.find_elements(By.CSS_SELECTOR, "li.question__alternative")
-    if not alternativas:
-        print("    [WARN] Exercício não carregou.")
+    if not itens:
+        print("    [WARN] Nenhum item encontrado no menu.")
         return 0
 
-    return resolver_questoes(driver)
+    print(f"    [INFO] {len(itens)} item(ns) no menu")
+    questoes_respondidas = 0
+
+    for item in itens:
+        # Clicar no item do menu
+        clicar_item_menu(driver, item["index"])
+
+        if item["tipo"] == "video":
+            processar_video(driver, item)
+
+        elif item["tipo"] == "texto":
+            processar_texto(driver, item)
+
+        elif item["tipo"] == "exercicio":
+            print(f"    [EXERCICIO] {item['title']}")
+            # Verificar se as questões carregaram
+            time.sleep(3)
+            alternativas = driver.find_elements(By.CSS_SELECTOR, "li.question__alternative")
+            if alternativas:
+                respondidas = resolver_questoes(driver)
+                questoes_respondidas += respondidas
+                print(f"      -> {respondidas} questões respondidas.")
+            else:
+                print(f"      -> Exercício não carregou ou já foi feito.")
+
+    return questoes_respondidas
 
 
 def main():
     """Função principal."""
     print("=" * 60)
-    print("  AUTOMATIZADOR DE EXERCÍCIOS - DESCOMPLICA")
-    print("  Estratégia: selecionar alternativa com maior texto")
+    print("  AUTOMATIZADOR DE AULAS E EXERCÍCIOS - DESCOMPLICA")
+    print("  Estratégia: passar por todas as aulas + exercícios")
+    print("  Exercícios: selecionar alternativa com maior texto")
     print("=" * 60)
 
     driver = criar_driver()
@@ -325,8 +421,6 @@ def main():
             for aula_url in aulas:
                 respondidas = processar_aula(driver, aula_url)
                 total_respondidas += respondidas
-                if respondidas > 0:
-                    print(f"    [TOTAL AULA] {respondidas} questões respondidas.")
 
         print(f"\n{'='*60}")
         print(f"  CONCLUÍDO! Total geral: {total_respondidas} questões respondidas")
