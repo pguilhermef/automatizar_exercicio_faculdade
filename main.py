@@ -39,8 +39,6 @@ if not EMAIL or not SENHA:
     exit(1)
 
 BASE_URL = "https://aulas.descomplica.com.br"
-CURSO_PATH = "/graduacao/analise-e-desenvolvimento-de-sistemas"
-DISCIPLINAS_URL = f"{BASE_URL}{CURSO_PATH}/disciplinas"
 
 
 def criar_driver():
@@ -123,10 +121,72 @@ def fazer_login(driver):
     print(f"[OK] Login realizado! URL: {driver.current_url}")
 
 
-def obter_turmas(driver):
+def obter_modulos(driver):
+    """Detecta todos os módulos/cursos disponíveis na conta do usuário."""
+    print("\n[INFO] Detectando módulos disponíveis...")
+    driver.get(f"{BASE_URL}/graduacao")
+    esperar_carregamento(driver)
+    time.sleep(5)
+
+    modulos = driver.execute_script("""
+        var links = document.querySelectorAll('a[href*="/graduacao/"]');
+        var result = [];
+        var seen = {};
+        links.forEach(function(a) {
+            var href = a.href;
+            // Filtrar apenas links de cursos (não subpáginas como /disciplinas)
+            var match = href.match(/\/graduacao\/([^\/]+)\/?$/);
+            if (match && !seen[match[1]]) {
+                seen[match[1]] = true;
+                var nome = a.textContent.trim() || match[1];
+                result.push({href: href, slug: match[1], nome: nome});
+            }
+        });
+        return result;
+    """)
+
+    return modulos
+
+
+def selecionar_modulo(driver):
+    """Lista módulos e permite ao usuário escolher qual processar."""
+    modulos = obter_modulos(driver)
+
+    if not modulos:
+        # Fallback: tentar pegar da URL atual após login
+        url_atual = driver.current_url
+        if "/graduacao/" in url_atual:
+            slug = url_atual.split("/graduacao/")[1].strip("/").split("/")[0]
+            print(f"[INFO] Módulo detectado pela URL: {slug}")
+            return f"{BASE_URL}/graduacao/{slug}/disciplinas"
+        print("[ERRO] Nenhum módulo encontrado.")
+        return None
+
+    print(f"\n[INFO] {len(modulos)} módulo(s) encontrado(s):")
+    print("-" * 40)
+    for i, m in enumerate(modulos, 1):
+        print(f"  {i}. {m['nome']}")
+    print(f"  0. TODOS os módulos")
+    print("-" * 40)
+
+    while True:
+        try:
+            escolha = input("\nEscolha o módulo (número): ").strip()
+            escolha = int(escolha)
+            if escolha == 0:
+                return [f"{BASE_URL}/graduacao/{m['slug']}/disciplinas" for m in modulos]
+            if 1 <= escolha <= len(modulos):
+                slug = modulos[escolha - 1]['slug']
+                return [f"{BASE_URL}/graduacao/{slug}/disciplinas"]
+            print("Número inválido. Tente novamente.")
+        except ValueError:
+            print("Digite um número válido.")
+
+
+def obter_turmas(driver, disciplinas_url):
     """Obtém a lista de URLs das turmas/disciplinas do módulo."""
-    print("\n[INFO] Navegando para disciplinas...")
-    driver.get(DISCIPLINAS_URL)
+    print(f"\n[INFO] Navegando para disciplinas...")
+    driver.get(disciplinas_url)
     esperar_carregamento(driver)
     time.sleep(3)
 
@@ -168,6 +228,46 @@ def obter_aulas_da_turma(driver, turma_url):
 
     print(f"  [OK] {len(aulas)} aula(s) encontrada(s).")
     return aulas
+
+
+def obter_exercicios_pendentes(driver, turma_url):
+    """
+    Vai para a página da turma e identifica quais exercícios ainda NÃO estão verdes.
+    Retorna lista de aulas (URLs) com exercícios pendentes e total de pendentes.
+    """
+    driver.get(turma_url)
+    esperar_carregamento(driver)
+    time.sleep(5)
+
+    # Verificar status dos exercícios na página da turma
+    # Os ícones verdes têm classes/SVGs diferentes dos pendentes
+    info = driver.execute_script("""
+        var aulas = document.querySelectorAll('a[href*="/aula/"]');
+        var result = [];
+        aulas.forEach(function(a) {
+            var container = a.closest('.topic-item, .class-item, [class*="item"]') || a.parentElement;
+            var icons = container ? container.querySelectorAll('svg, .icon, [class*="check"], [class*="done"], [class*="complete"]') : [];
+            var isCompleted = false;
+            // Verificar se tem ícone verde/check
+            if (container) {
+                var html = container.innerHTML.toLowerCase();
+                isCompleted = html.includes('check') || html.includes('#00c48c') || 
+                             html.includes('completed') || html.includes('done');
+            }
+            result.push({
+                href: a.href,
+                completed: isCompleted
+            });
+        });
+        return result;
+    """)
+
+    pendentes = [item["href"] for item in info if not item["completed"]]
+    total = len(info)
+    feitos = total - len(pendentes)
+
+    print(f"  [STATUS] {feitos}/{total} aulas concluídas, {len(pendentes)} pendentes")
+    return pendentes
 
 
 def obter_itens_menu(driver):
@@ -431,19 +531,44 @@ def main():
 
     try:
         fazer_login(driver)
-        turmas = obter_turmas(driver)
 
-        for turma_url in turmas:
-            turma_nome = turma_url.split("/turma/")[1] if "/turma/" in turma_url else turma_url
-            print(f"\n{'='*60}")
-            print(f"[TURMA] {turma_nome}")
-            print(f"{'='*60}")
+        # Selecionar módulo
+        disciplinas_urls = selecionar_modulo(driver)
+        if not disciplinas_urls:
+            print("[ERRO] Nenhum módulo selecionado.")
+            return
 
-            aulas = obter_aulas_da_turma(driver, turma_url)
+        for disciplinas_url in disciplinas_urls:
+            turmas = obter_turmas(driver, disciplinas_url)
 
-            for aula_url in aulas:
-                respondidas = processar_aula(driver, aula_url)
-                total_respondidas += respondidas
+            for turma_url in turmas:
+                turma_nome = turma_url.split("/turma/")[1] if "/turma/" in turma_url else turma_url
+                print(f"\n{'='*60}")
+                print(f"[TURMA] {turma_nome}")
+                print(f"{'='*60}")
+
+                # Primeiro: obter todas as aulas e processar cada uma
+                aulas = obter_aulas_da_turma(driver, turma_url)
+
+                for aula_url in aulas:
+                    respondidas = processar_aula(driver, aula_url)
+                    total_respondidas += respondidas
+
+                    # Após cada aula com exercício, voltar e verificar status
+                    if respondidas > 0:
+                        print(f"\n  [VERIFICAÇÃO] Voltando à turma para checar status...")
+                        driver.get(turma_url)
+                        esperar_carregamento(driver)
+                        time.sleep(5)
+                        fechar_popup_avaliacao(driver)
+
+                        # Contar exercícios pendentes na página
+                        status = driver.execute_script("""
+                            var checks = document.querySelectorAll('[class*="check"], [fill="#00C48C"], .completed-icon');
+                            var total = document.querySelectorAll('a[href*="/aula/"]').length;
+                            return {checks: checks.length, total: total};
+                        """)
+                        print(f"  [STATUS] Progresso na turma: ~{status['checks']} concluídos de {status['total']} aulas")
 
         print(f"\n{'='*60}")
         print(f"  CONCLUÍDO! Total geral: {total_respondidas} questões respondidas")
