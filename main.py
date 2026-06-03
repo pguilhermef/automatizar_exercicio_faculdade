@@ -9,9 +9,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import (
     TimeoutException,
-    NoSuchElementException,
     ElementClickInterceptedException,
-    StaleElementReferenceException,
 )
 from webdriver_manager.chrome import ChromeDriverManager
 
@@ -21,21 +19,42 @@ EMAIL = os.getenv("EMAIL")
 SENHA = os.getenv("SENHA")
 
 BASE_URL = "https://aulas.descomplica.com.br"
-DISCIPLINAS_URL = f"{BASE_URL}/graduacao/analise-e-desenvolvimento-de-sistemas/disciplinas"
+CURSO_PATH = "/graduacao/analise-e-desenvolvimento-de-sistemas"
+DISCIPLINAS_URL = f"{BASE_URL}{CURSO_PATH}/disciplinas"
 
 
 def criar_driver():
-    """Cria e retorna o driver do Chrome com configurações."""
+    """Cria e retorna o driver do Chrome."""
     options = Options()
-    # headless=False para acompanhar visualmente
     options.add_argument("--start-maximized")
     options.add_argument("--disable-notifications")
     options.add_experimental_option("excludeSwitches", ["enable-logging"])
 
     service = Service(ChromeDriverManager().install())
     driver = webdriver.Chrome(service=service, options=options)
-    driver.implicitly_wait(5)
+    driver.implicitly_wait(3)
     return driver
+
+
+def fechar_banner_cookies(driver):
+    """Remove o banner de cookies que bloqueia cliques."""
+    try:
+        driver.execute_script(
+            "var el = document.getElementById('privacytools-banner-consent'); if(el) el.remove();"
+        )
+    except Exception:
+        pass
+
+
+def esperar_carregamento(driver, timeout=30):
+    """Espera o loading do SPA desaparecer."""
+    try:
+        WebDriverWait(driver, timeout).until(
+            EC.invisibility_of_element_located((By.CSS_SELECTOR, ".load-container"))
+        )
+    except TimeoutException:
+        pass
+    time.sleep(2)
 
 
 def fazer_login(driver):
@@ -44,263 +63,277 @@ def fazer_login(driver):
     driver.get(f"{BASE_URL}/login")
     wait = WebDriverWait(driver, 20)
 
-    # Preencher email
+    time.sleep(2)
+    fechar_banner_cookies(driver)
+
     campo_email = wait.until(
-        EC.presence_of_element_located((By.CSS_SELECTOR, "input[type='email'], input[name='email'], input[placeholder*='mail']"))
+        EC.presence_of_element_located(
+            (By.CSS_SELECTOR, "input[type='email'], input[name='email'], input[placeholder*='mail']")
+        )
     )
     campo_email.clear()
     campo_email.send_keys(EMAIL)
     print(f"[INFO] Email preenchido: {EMAIL}")
 
-    # Preencher senha
     campo_senha = driver.find_element(By.CSS_SELECTOR, "input[type='password']")
     campo_senha.clear()
     campo_senha.send_keys(SENHA)
     print("[INFO] Senha preenchida.")
 
-    # Clicar no botão de login
-    botao_login = wait.until(
-        EC.element_to_be_clickable((By.CSS_SELECTOR, "button[type='submit'], button[class*='login'], button[class*='enter']"))
-    )
-    botao_login.click()
-    print("[INFO] Botão de login clicado. Aguardando redirecionamento...")
+    botao_login = wait.until(EC.element_to_be_clickable((By.ID, "signin-button")))
+    try:
+        botao_login.click()
+    except ElementClickInterceptedException:
+        driver.execute_script("arguments[0].click();", botao_login)
 
-    # Aguardar login ser concluído (esperar sair da página de login)
+    print("[INFO] Aguardando login...")
     time.sleep(5)
     wait.until(lambda d: "/login" not in d.current_url)
-    print(f"[INFO] Login realizado com sucesso! URL atual: {driver.current_url}")
+    print(f"[OK] Login realizado! URL: {driver.current_url}")
 
 
-def navegar_para_disciplinas(driver):
-    """Navega até a página de disciplinas."""
-    print("[INFO] Navegando para página de disciplinas...")
+def obter_turmas(driver):
+    """Obtém a lista de URLs das turmas/disciplinas do módulo."""
+    print("\n[INFO] Navegando para disciplinas...")
     driver.get(DISCIPLINAS_URL)
+    esperar_carregamento(driver)
     time.sleep(3)
-    print(f"[INFO] Página de disciplinas carregada: {driver.current_url}")
+
+    turmas = driver.execute_script("""
+        var links = document.querySelectorAll('a[href*="/turma/"]');
+        var result = [];
+        links.forEach(function(a) {
+            var href = a.href;
+            if (href && result.indexOf(href) === -1) {
+                result.push(href);
+            }
+        });
+        return result;
+    """)
+
+    print(f"[OK] {len(turmas)} turma(s) encontrada(s):")
+    for t in turmas:
+        print(f"  - {t.split('/turma/')[1]}")
+    return turmas
 
 
-def encontrar_exercicios_pendentes(driver):
+def obter_aulas_da_turma(driver, turma_url):
+    """Entra na turma e obtém a lista de URLs das aulas."""
+    driver.get(turma_url)
+    esperar_carregamento(driver)
+    time.sleep(3)
+
+    aulas = driver.execute_script("""
+        var links = document.querySelectorAll('a[href*="/aula/"]');
+        var result = [];
+        links.forEach(function(a) {
+            var href = a.href;
+            if (href && result.indexOf(href) === -1) {
+                result.push(href);
+            }
+        });
+        return result;
+    """)
+
+    print(f"  [OK] {len(aulas)} aula(s) encontrada(s).")
+    return aulas
+
+
+def aula_tem_exercicio_pendente(driver):
     """
-    Encontra exercícios que ainda não foram completados.
-    Exercícios completos têm ícone verde/check. Pendentes não têm.
+    Verifica se a aula atual tem um item 'Exercício' no menu.
+    Retorna (tem_exercicio, indice_do_item).
     """
-    wait = WebDriverWait(driver, 15)
-    exercicios_pendentes = []
+    menu_info = driver.execute_script("""
+        var items = document.querySelectorAll('.video-menu__item');
+        var result = [];
+        items.forEach(function(item, idx) {
+            var title = item.querySelector('.video-menu__item__title');
+            var desc = item.querySelector('.video-menu__item__description');
+            var classes = item.className || '';
+            result.push({
+                title: title ? title.textContent.trim() : '',
+                desc: desc ? desc.textContent.trim() : '',
+                classes: classes,
+                index: idx
+            });
+        });
+        return result;
+    """)
 
-    try:
-        # Procurar a seção de exercícios na página
-        # Os exercícios aparecem como ícones circulares - verdes = feitos, outros = pendentes
-        secao_exercicios = wait.until(
-            EC.presence_of_element_located((By.XPATH, "//*[contains(text(), 'Exercícios') or contains(text(), 'Exercicios')]"))
-        )
-        print("[INFO] Seção de exercícios encontrada.")
+    for item in menu_info:
+        if "exerc" in item["title"].lower():
+            if "done" in item["classes"] or "completed" in item["classes"]:
+                return False, -1
+            return True, item["index"]
 
-        # Encontrar todos os links/botões de exercícios
-        # Na interface do Descomplica, exercícios pendentes geralmente têm um estilo diferente
-        exercicios = driver.find_elements(By.CSS_SELECTOR, "a[href*='exercicio'], a[href*='exercise'], [class*='exercise'], [class*='exercicio']")
-
-        if not exercicios:
-            # Tentar encontrar por estrutura alternativa - ícones na seção de exercícios
-            exercicios = driver.find_elements(By.CSS_SELECTOR, "[class*='activity'] a, [class*='lesson'] a")
-
-        print(f"[INFO] Total de exercícios encontrados: {len(exercicios)}")
-
-        for ex in exercicios:
-            try:
-                # Verificar se não está completo (sem classe de "done", "completed", "check")
-                classes = ex.get_attribute("class") or ""
-                parent_classes = ex.find_element(By.XPATH, "..").get_attribute("class") or ""
-                all_classes = classes + " " + parent_classes
-
-                is_completed = any(
-                    word in all_classes.lower()
-                    for word in ["done", "completed", "checked", "success", "green"]
-                )
-
-                if not is_completed:
-                    href = ex.get_attribute("href")
-                    if href:
-                        exercicios_pendentes.append(href)
-                        print(f"[INFO] Exercício pendente encontrado: {href}")
-            except StaleElementReferenceException:
-                continue
-
-    except TimeoutException:
-        print("[WARN] Não encontrou seção de exercícios com seletor padrão. Tentando abordagem alternativa...")
-
-    return exercicios_pendentes
+    return False, -1
 
 
-def resolver_exercicio(driver):
+def clicar_exercicio(driver, index):
+    """Clica no item de exercício pelo índice no menu."""
+    driver.execute_script(f"""
+        var items = document.querySelectorAll('.video-menu__item');
+        if (items[{index}]) items[{index}].click();
+    """)
+    time.sleep(5)
+
+
+def resolver_questoes(driver):
     """
-    Resolve um exercício escolhendo sempre a opção com a maior frase.
+    Resolve todas as questões do exercício selecionando a alternativa mais longa.
+    Retorna o número de questões respondidas.
     """
-    wait = WebDriverWait(driver, 15)
-    questoes_respondidas = 0
+    respondidas = 0
+    max_questoes = 15  # Limite de segurança
 
-    while True:
-        try:
-            time.sleep(2)
+    while respondidas < max_questoes:
+        time.sleep(2)
 
-            # Encontrar as opções de resposta
-            opcoes = wait.until(
-                EC.presence_of_all_elements_located(
-                    (By.CSS_SELECTOR, "[class*='option'], [class*='alternative'], [class*='answer'], [role='radio'], [class*='choice']")
-                )
+        # Buscar alternativas da questão atual
+        alternativas = driver.find_elements(By.CSS_SELECTOR, "li.question__alternative")
+
+        if not alternativas:
+            print("    [INFO] Nenhuma alternativa encontrada. Exercício finalizado.")
+            break
+
+        # Pegar o texto da pergunta
+        pergunta = driver.execute_script("""
+            var el = document.querySelector('.question__description__text');
+            return el ? el.textContent.trim() : '';
+        """)
+
+        # Encontrar a alternativa com o texto mais longo
+        maior_len = 0
+        melhor_idx = 0
+        textos = []
+
+        for i, alt in enumerate(alternativas):
+            texto = driver.execute_script(
+                "return arguments[0].textContent.trim();", alt
             )
+            textos.append(texto)
+            if len(texto) > maior_len:
+                maior_len = len(texto)
+                melhor_idx = i
 
-            if not opcoes:
-                print("[INFO] Nenhuma opção encontrada. Pode ter terminado o exercício.")
-                break
+        print(f"    Q{respondidas + 1}: {pergunta[:80]}")
+        print(f"    -> Opção {melhor_idx + 1}/{len(alternativas)}: '{textos[melhor_idx][:60]}...' ({maior_len} chars)")
 
-            # Escolher a opção com o texto mais longo
-            maior_texto = ""
-            melhor_opcao = None
-
-            for opcao in opcoes:
-                texto = opcao.text.strip()
-                if len(texto) > len(maior_texto):
-                    maior_texto = texto
-                    melhor_opcao = opcao
-
-            if melhor_opcao:
-                print(f"[INFO] Selecionando opção com maior texto ({len(maior_texto)} chars): '{maior_texto[:80]}...'")
-                try:
-                    melhor_opcao.click()
-                except ElementClickInterceptedException:
-                    driver.execute_script("arguments[0].click();", melhor_opcao)
-
-                questoes_respondidas += 1
-                time.sleep(1)
-
-                # Tentar clicar em "Confirmar", "Próximo", "Enviar", etc.
-                botoes_avancar = driver.find_elements(
-                    By.XPATH,
-                    "//button[contains(text(), 'Confirm') or contains(text(), 'confirm') or "
-                    "contains(text(), 'Próxim') or contains(text(), 'proxim') or "
-                    "contains(text(), 'Enviar') or contains(text(), 'enviar') or "
-                    "contains(text(), 'Responder') or contains(text(), 'responder') or "
-                    "contains(text(), 'Next') or contains(text(), 'next') or "
-                    "contains(text(), 'Continuar') or contains(text(), 'continuar')]"
-                )
-
-                if botoes_avancar:
-                    for botao in botoes_avancar:
-                        try:
-                            if botao.is_displayed() and botao.is_enabled():
-                                botao.click()
-                                print("[INFO] Botão de avançar clicado.")
-                                time.sleep(2)
-                                break
-                        except (ElementClickInterceptedException, StaleElementReferenceException):
-                            continue
-                else:
-                    print("[WARN] Nenhum botão de avançar encontrado.")
-                    time.sleep(2)
-            else:
-                print("[WARN] Nenhuma opção válida encontrada.")
-                break
-
-        except TimeoutException:
-            print("[INFO] Timeout ao buscar opções. Exercício possivelmente finalizado.")
-            break
+        # Clicar na alternativa
+        try:
+            driver.execute_script("arguments[0].click();", alternativas[melhor_idx])
         except Exception as e:
-            print(f"[ERROR] Erro ao resolver questão: {e}")
+            print(f"    [WARN] Erro ao clicar alternativa: {e}")
             break
 
-    print(f"[INFO] Total de questões respondidas neste exercício: {questoes_respondidas}")
-    return questoes_respondidas
+        time.sleep(2)
+
+        # Procurar botão de confirmar/enviar
+        driver.execute_script("""
+            var buttons = document.querySelectorAll('button');
+            for (var i = 0; i < buttons.length; i++) {
+                var text = buttons[i].textContent.trim().toLowerCase();
+                if (text.includes('confirm') || text.includes('enviar') || 
+                    text.includes('responder') || text.includes('próxim') ||
+                    text.includes('proxim')) {
+                    if (buttons[i].offsetParent !== null) {
+                        buttons[i].click();
+                        return true;
+                    }
+                }
+            }
+            return false;
+        """)
+
+        respondidas += 1
+        time.sleep(3)
+
+        # Tentar avançar para a próxima questão clicando no número da navegação
+        proxima_clicada = driver.execute_script(f"""
+            // Tentar clicar no próximo número na barra de navegação de questões
+            var container = document.querySelector('.questions_hr, .questions__nav');
+            if (!container) return false;
+            var spans = container.querySelectorAll('span');
+            // O próximo é o índice 'respondidas' (0-based)
+            if (spans.length > {respondidas}) {{
+                spans[{respondidas}].click();
+                return true;
+            }}
+            return false;
+        """)
+
+        if not proxima_clicada:
+            # Verificar se avançou automaticamente
+            time.sleep(2)
+            novas_alt = driver.find_elements(By.CSS_SELECTOR, "li.question__alternative")
+            if not novas_alt:
+                break
+
+    return respondidas
 
 
-def percorrer_aulas_e_exercicios(driver):
+def processar_aula(driver, aula_url):
     """
-    Percorre as aulas de cada disciplina e resolve os exercícios pendentes.
+    Entra na aula, verifica se tem exercício pendente e resolve.
     """
-    wait = WebDriverWait(driver, 15)
-    total_respondidas = 0
+    driver.get(aula_url)
+    time.sleep(15)  # SPA da aula demora para carregar
 
-    try:
-        # Na página de disciplinas, encontrar os módulos/disciplinas disponíveis
-        # Primeiro, vamos clicar em cada disciplina que tem exercícios pendentes
-        disciplinas = driver.find_elements(
-            By.CSS_SELECTOR, "[class*='discipline'], [class*='subject'], [class*='card'], a[href*='disciplina']"
-        )
+    tem_exercicio, idx_exercicio = aula_tem_exercicio_pendente(driver)
 
-        if not disciplinas:
-            # Tentar links que levam para aulas
-            disciplinas = driver.find_elements(By.CSS_SELECTOR, "a[href*='/aula'], a[href*='/lesson']")
+    if not tem_exercicio:
+        return 0
 
-        print(f"[INFO] Disciplinas/aulas encontradas: {len(disciplinas)}")
+    aula_nome = aula_url.split("/aula/")[1] if "/aula/" in aula_url else aula_url
+    print(f"\n  [EXERCICIO] Aula: {aula_nome}")
 
-        # Coletar os hrefs primeiro para evitar stale elements
-        links_disciplinas = []
-        for disc in disciplinas:
-            href = disc.get_attribute("href")
-            if href:
-                links_disciplinas.append(href)
+    clicar_exercicio(driver, idx_exercicio)
 
-        for link in links_disciplinas:
-            try:
-                print(f"\n[INFO] Acessando: {link}")
-                driver.get(link)
-                time.sleep(3)
+    # Verificar se as questões carregaram
+    time.sleep(3)
+    alternativas = driver.find_elements(By.CSS_SELECTOR, "li.question__alternative")
+    if not alternativas:
+        print("    [WARN] Exercício não carregou.")
+        return 0
 
-                # Dentro da disciplina, procurar aulas com exercícios
-                aulas = driver.find_elements(
-                    By.CSS_SELECTOR, "a[href*='exercicio'], a[href*='exercise'], [class*='exercise-link']"
-                )
-
-                if not aulas:
-                    # Tentar encontrar itens de navegação lateral ou lista de aulas
-                    aulas = driver.find_elements(
-                        By.CSS_SELECTOR, "[class*='lesson-item'] a, [class*='aula'] a, nav a[href*='aula']"
-                    )
-
-                links_aulas = [a.get_attribute("href") for a in aulas if a.get_attribute("href")]
-                print(f"[INFO] Aulas encontradas: {len(links_aulas)}")
-
-                for link_aula in links_aulas:
-                    try:
-                        driver.get(link_aula)
-                        time.sleep(3)
-                        respondidas = resolver_exercicio(driver)
-                        total_respondidas += respondidas
-                    except Exception as e:
-                        print(f"[ERROR] Erro na aula {link_aula}: {e}")
-                        continue
-
-            except Exception as e:
-                print(f"[ERROR] Erro na disciplina {link}: {e}")
-                continue
-
-    except Exception as e:
-        print(f"[ERROR] Erro ao percorrer disciplinas: {e}")
-
-    return total_respondidas
+    return resolver_questoes(driver)
 
 
 def main():
-    """Função principal do script."""
+    """Função principal."""
     print("=" * 60)
     print("  AUTOMATIZADOR DE EXERCÍCIOS - DESCOMPLICA")
+    print("  Estratégia: selecionar alternativa com maior texto")
     print("=" * 60)
 
     driver = criar_driver()
+    total_respondidas = 0
 
     try:
         fazer_login(driver)
-        navegar_para_disciplinas(driver)
+        turmas = obter_turmas(driver)
 
-        # Estratégia: navegar pela página de disciplinas e encontrar exercícios pendentes
-        print("\n[INFO] Buscando exercícios pendentes...")
-        total = percorrer_aulas_e_exercicios(driver)
+        for turma_url in turmas:
+            turma_nome = turma_url.split("/turma/")[1] if "/turma/" in turma_url else turma_url
+            print(f"\n{'='*60}")
+            print(f"[TURMA] {turma_nome}")
+            print(f"{'='*60}")
 
-        print("\n" + "=" * 60)
-        print(f"  CONCLUÍDO! Total de questões respondidas: {total}")
-        print("=" * 60)
+            aulas = obter_aulas_da_turma(driver, turma_url)
+
+            for aula_url in aulas:
+                respondidas = processar_aula(driver, aula_url)
+                total_respondidas += respondidas
+                if respondidas > 0:
+                    print(f"    [TOTAL AULA] {respondidas} questões respondidas.")
+
+        print(f"\n{'='*60}")
+        print(f"  CONCLUÍDO! Total geral: {total_respondidas} questões respondidas")
+        print(f"{'='*60}")
 
     except Exception as e:
-        print(f"\n[FATAL] Erro não tratado: {e}")
+        print(f"\n[FATAL] Erro: {e}")
         import traceback
         traceback.print_exc()
     finally:
